@@ -86,9 +86,25 @@ export interface GameOutput {
   // name until now.
   unitDefinitions?: unknown[];
   unitResources?: unknown[];
-  factoryUnitCreate?: unknown[];
+  // The include flag is `includeFactoryUnitCreate`, but the field it populates is
+  // `factoryUnitCreated` (confirmed against real payloads).
+  factoryUnitCreated?: unknown[];
+  unitPosition?: unknown[];
   teamDiedEvents?: unknown[];
   commanderPositionUpdates?: unknown[];
+}
+
+/**
+ * GET /api/match/{id}?includeCommands=true. Commands are NOT part of the game-event
+ * payload (nor the webhook) — this is the only source of per-unit orders. Each command
+ * lists the unitIDs it was given to; `fullGameTime` is seconds INCLUDING the pregame,
+ * so the sim frame is (fullGameTime - startOffset) * 30.
+ */
+export interface MatchWithCommands extends MatchSummary {
+  startOffset?: number;
+  durationFrameCount?: number;
+  commands?: unknown[];
+  teams?: { teamID: number; allyTeamID?: number }[];
 }
 
 // The gex game-event endpoint returns 204 (empty body) when the match hasn't been

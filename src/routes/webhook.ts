@@ -117,14 +117,13 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
     }, "webhook teams/players structure");
 
     // The payload is the full GameOutput; the pipeline only consumes a subset of it.
-    // Free the large arrays it never reads (unitResources, factoryUnitCreate,
-    // unitPosition, transfer events, lookup maps) so GC can reclaim them during
-    // processing rather than holding them alongside the parsed body.
+    // Free the large arrays it never reads (unitResources, transfer events, lookup
+    // maps) so GC can reclaim them during processing rather than holding them
+    // alongside the parsed body. unitPosition and factoryUnitCreated are KEPT — Micro
+    // Radar's per-unit plays need them (idle time, distance, which factory built it).
     for (const key of [
       "unitResources",
       "factoryUnitCreate",
-      "factoryUnitCreated",
-      "unitPosition",
       "unitsTaken",
       "unitsGiven",
       "hasUnitCompleted",
@@ -161,6 +160,7 @@ export default async function webhookRoutes(fastify: FastifyInstance) {
       gameSettings: match.gameSettings,
       teams: match.teams,
       mapData,
+      durationFrameCount: match.durationFrameCount,
       ...output, // teamStats, unitsCreated, unitDefinitions, windUpdates, etc.
     });
 

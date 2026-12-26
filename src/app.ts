@@ -4,6 +4,7 @@ import gexClientPlugin from "./plugins/gexClient";
 import scannerPlugin from "./plugins/scanner";
 import matchesRoutes from "./routes/matches";
 import webhookRoutes from "./routes/webhook";
+import unitsRoutes from "./routes/units";
 
 /**
  * Builds the app without starting it listening. Kept separate from server.ts so an
@@ -25,6 +26,7 @@ export function buildApp() {
   fastify.register(scannerPlugin);
   fastify.register(matchesRoutes);
   fastify.register(webhookRoutes);
+  fastify.register(unitsRoutes);
 
   // Plain liveness endpoint — no DB call, deliberately. Northflank's health check just
   // needs to know the process is up and Fastify is answering requests; a DB round trip

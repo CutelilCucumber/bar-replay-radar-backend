@@ -8,6 +8,8 @@ export interface GexWebhookMatch {
   playerCount?: number;
   averageOS?: number;
   durationMs: number;
+  durationFrameCount?: number;
+  startOffset?: number;
   startTime: string;
   players: Player[];
   allyTeams: AllyTeam[];

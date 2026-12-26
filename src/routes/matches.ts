@@ -179,6 +179,15 @@ export default async function matchesRoutes(fastify: FastifyInstance) {
     });
   });
 
+  // Single stored match in the same record shape as GET /matches — Micro Radar uses it
+  // to expand a unit play into the full match detail view. DB only, never hits gex.
+  fastify.get("/matches/:id", { schema: { params: paramsSchema } }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const row = await prisma.match.findUnique({ where: { id } });
+    if (!row) return reply.code(404).send({ error: "match not found" });
+    return reply.code(200).send(toRecord(row));
+  });
+
   fastify.post(
     "/matches/:id/analyze",
     { schema: { params: paramsSchema } },

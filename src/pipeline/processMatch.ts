@@ -5,6 +5,8 @@ import { analyzeMatch } from "./analyzeMatch";
 import { computeMedals } from "./raw/computeMedals";
 import { computeAwards } from "./raw/computeAwards";
 import { assignPlayerColors } from "./playerColors";
+import { computeUnitPlays, type UnitPlayRow } from "./unitPlays";
+import { insertUnitPlays, isStandardGame } from "../db/unitPlays";
 import { GexClient } from "../gex/client";
 import type { AllyTeam, GameOutput, GameSettings, MatchSummary, Player } from "../types/gex";
 import type { AnalyzableMatch, Medals } from "../types/domain";
@@ -101,6 +103,8 @@ interface AssembleAndInsertInput {
   teams?: { teamID: number; startingPosition?: { x: number; z: number } }[] | undefined;
   mapWidth?: number | undefined;
   mapHeight?: number | undefined;
+  /** gex's exact frame count when known; otherwise derived from durationMs. */
+  durationFrames?: number | undefined;
 }
 
 async function assembleAndInsert(input: AssembleAndInsertInput): Promise<ProcessResult> {
@@ -153,9 +157,29 @@ async function assembleAndInsert(input: AssembleAndInsertInput): Promise<Process
     }) as Medals["awards"],
   };
 
+  // Micro Radar: the notable individual units of this match. Computed here, while the
+  // raw event arrays are still in hand; inserted after the match row exists (FK).
+  // Never allowed to fail the match itself — unit stats are an add-on.
+  let unitPlays: UnitPlayRow[] | null = null;
+  try {
+    unitPlays = computeUnitPlays({
+      unitsCreated: input.eventJson.unitsCreated ?? [],
+      unitsKilled: input.eventJson.unitsKilled ?? [],
+      unitDamage: input.eventJson.unitDamage ?? [],
+      unitDefinitions: input.eventJson.unitDefinitions ?? [],
+      unitPosition: input.eventJson.unitPosition ?? [],
+      factoryUnitCreated: input.eventJson.factoryUnitCreated ?? [],
+      players: playersWithPositions,
+      playerColors,
+      durationFrames: input.durationFrames ?? Math.round((input.durationMs / 1000) * 30),
+    });
+  } catch (err) {
+    console.error(`[unitPlays] compute failed for match ${input.id}`, err);
+  }
+
   // The raw event arrays are the largest allocations in this function (for long
-  // matches they dwarf everything else). buildMatchDataset, computeMedals, and
-  // computeAwards above are the only consumers — analyzeMatch and the DB write
+  // matches they dwarf everything else). buildMatchDataset, computeMedals,
+  // computeAwards and computeUnitPlays above are the only consumers — analyzeMatch and the DB write
   // below don't touch them. Null them out now so GC can reclaim them during the
   // await of prisma.match.create instead of holding them for the whole function.
   input.eventJson = {} as GameOutput;
@@ -232,6 +256,28 @@ async function assembleAndInsert(input: AssembleAndInsertInput): Promise<Process
     throw err;
   }
 
+  if (unitPlays) {
+    try {
+      await insertUnitPlays(
+        {
+          id: input.id,
+          gamemode: input.gamemode ?? 0,
+          playerCount: analyzable.playerCount,
+          averageOS: input.averageOS ?? 0,
+          startTime: new Date(input.startTime),
+          durationMinutes: durationMin,
+          score: analysis.score,
+          standardGame: isStandardGame({ ecoBoost, extraUnits, modded, pve: pveFlag }),
+        },
+        unitPlays,
+        { commandsApplied: false },
+      );
+    } catch (err) {
+      // Match stays with unitPlaysAt = null, so the unit sweeper's backfill can retry it.
+      console.error(`[unitPlays] insert failed for match ${input.id}`, err);
+    }
+  }
+
   // Backfill map dimensions to any other existing matches of the same map that were
   // ingested before dimensions were stored (e.g. webhook payloads that omitted
   // mapData, or rows predating the mapWidth columns). mapWidth/mapHeight are derived
@@ -297,6 +343,7 @@ export async function processMatch(gex: GexClient, summary: MatchSummary): Promi
     teams: (matchJson as unknown as Record<string, unknown>).teams as { teamID: number; startingPosition?: { x: number; z: number } }[] | undefined,
     mapWidth,
     mapHeight,
+    durationFrames: (matchJson as unknown as { durationFrameCount?: number }).durationFrameCount,
   });
 }
 
@@ -325,6 +372,7 @@ export async function processWebhookPayload(payload: {
   teams?: { teamID: number; startingPosition?: { x: number; z: number } }[] | undefined;
   // gex includes mapData in the webhook payload (same shape as matchExample.json)
   mapData?: { width?: number; height?: number } | undefined;
+  durationFrameCount?: number | undefined;
   [key: string]: unknown;
 }): Promise<ProcessResult> {
   const existing = await prisma.match.findUnique({ where: { id: payload.id }, select: { id: true } });
@@ -356,5 +404,6 @@ export async function processWebhookPayload(payload: {
     teams: payload.teams,
     mapWidth,
     mapHeight,
+    durationFrames: payload.durationFrameCount,
   });
 }

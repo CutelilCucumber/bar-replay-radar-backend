@@ -1,5 +1,5 @@
 import { RateLimiter, type RateLimiterLogger, type RateLimiterSnapshot } from "./rateLimiter.js";
-import type { GameEventResult, MatchSearchFilters, MatchSummary } from "../types/gex.js";
+import type { GameEventResult, MatchSearchFilters, MatchSummary, MatchWithCommands } from "../types/gex.js";
 
 export interface GexClientOptions {
   baseUrl: string;
@@ -103,9 +103,9 @@ export class GexClient {
 
   /** GET /api/game-event/{id} — returns the discriminated 204-vs-ready result explicitly. */
   async getGameEvent(matchId: string): Promise<GameEventResult> {
-    // NOTE: unitResources and factoryUnitCreate are deliberately NOT requested —
-    // the pipeline never reads them (buildSeries explicitly voids unitResources),
-    // and they're among the largest arrays gex returns for long matches.
+    // NOTE: unitResources is deliberately NOT requested — the pipeline never reads it
+    // (buildSeries explicitly voids it), and it's among the largest arrays gex returns.
+    // unitPosition + factoryUnitCreate feed Micro Radar's per-unit plays.
     const params = new URLSearchParams({
       includeTeamStats: "true",
       includeExtraStats: "true",
@@ -116,6 +116,8 @@ export class GexClient {
       includeUnitDefs: "true",
       includeTeamDiedEvents: "true",
       includeCommanderPositionUpdates: "true",
+      includeUnitPosition: "true",
+      includeFactoryUnitCreate: "true",
     });
 
     const data = await this.getJson(`${this.options.baseUrl}/api/game-event/${matchId}?${params}`);
@@ -124,5 +126,34 @@ export class GexClient {
     // by the type system, to branch on `.status` before it can ever reach `.data`.
     if (data === null) return { status: "notProcessed" };
     return { status: "ready", data: data as any };
+  }
+
+  /**
+   * Only the unit-level event arrays Micro Radar needs — used by the unit backfill for
+   * matches that are already in the DB, so it doesn't re-download team stats etc.
+   */
+  async getUnitEvents(matchId: string): Promise<GameEventResult> {
+    const params = new URLSearchParams({
+      includeUnitsCreated: "true",
+      includeUnitsKilled: "true",
+      includeUnitDamage: "true",
+      includeUnitDefs: "true",
+      includeUnitPosition: "true",
+      includeFactoryUnitCreate: "true",
+    });
+    const data = await this.getJson(`${this.options.baseUrl}/api/game-event/${matchId}?${params}`);
+    if (data === null) return { status: "notProcessed" };
+    return { status: "ready", data: data as any };
+  }
+
+  /** GET /api/match/{id} with players/teams and the full command log (per-unit orders). */
+  async getMatchWithCommands(matchId: string): Promise<MatchWithCommands | null> {
+    const params = new URLSearchParams({
+      includePlayers: "true",
+      includeTeams: "true",
+      includeAllyTeams: "true",
+      includeCommands: "true",
+    });
+    return this.getJson<MatchWithCommands>(`${this.options.baseUrl}/api/match/${matchId}?${params}`);
   }
 }

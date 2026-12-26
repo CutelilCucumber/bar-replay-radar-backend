@@ -2,6 +2,7 @@ import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 import { runBackfillSweep } from "../scanner/backfillSweeper";
 import { runRecentSweep } from "../scanner/recentSweeper";
+import { runUnitSweepStep } from "../scanner/unitSweeper";
 
 const BACKFILL_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 const RECENT_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
@@ -9,12 +10,27 @@ const RECENT_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 const ENABLE_BACKFILL = process.env.ENABLE_BACKFILL !== "false";
 const ENABLE_RECENT = process.env.ENABLE_RECENT !== "false";
 
+// Micro Radar unit sweeper. The commands pass (one gex call per newly ingested match)
+// is on by default; the historical backfill is opt-in because of its disk footprint.
+const ENABLE_UNIT_SWEEPER = process.env.ENABLE_UNIT_SWEEPER !== "false";
+const UNIT_SWEEP_OPTS = {
+  backfill: process.env.ENABLE_UNIT_BACKFILL === "true",
+  backfillOrder: (process.env.UNIT_BACKFILL_ORDER === "recent" ? "recent" : "score") as "score" | "recent",
+  backfillMinScore: Number(process.env.UNIT_BACKFILL_MIN_SCORE ?? 0),
+};
+// Pause between steps while there is work (each step is 1-2 gex calls), and between
+// polls when there's none. Keeps the sweeper well under gex's refill rate so on-demand
+// lookups and webhook fallbacks always have tokens available.
+const UNIT_SWEEP_BUSY_MS = Number(process.env.UNIT_SWEEP_DELAY_MS ?? 3000);
+const UNIT_SWEEP_IDLE_MS = 60 * 1000;
+
 // Must be registered AFTER plugins/gexClient.ts — this plugin reads fastify.gex,
 // which only exists once that decorator has run.
 export default fp(async function scannerPlugin(fastify: FastifyInstance) {
   let stopping = false;
   let backfillTimer: NodeJS.Timeout | undefined;
   let recentTimer: NodeJS.Timeout | undefined;
+  let unitTimer: NodeJS.Timeout | undefined;
 
   // Recursive scheduling, deliberately NOT setInterval: a sweep can take well over 5s
   // (each fetch inside it is rate-limited to ~1/sec), so setInterval would stack
@@ -40,6 +56,18 @@ export default fp(async function scannerPlugin(fastify: FastifyInstance) {
     if (!stopping) recentTimer = setTimeout(scheduleRecent, RECENT_INTERVAL_MS);
   }
 
+  async function scheduleUnits(): Promise<void> {
+    if (stopping) return;
+    let delay = UNIT_SWEEP_IDLE_MS;
+    try {
+      const result = await runUnitSweepStep(fastify.gex, fastify.log, UNIT_SWEEP_OPTS);
+      if (result !== "idle") delay = UNIT_SWEEP_BUSY_MS;
+    } catch (err) {
+      fastify.log.error({ err }, "[units] sweep step threw");
+    }
+    if (!stopping) unitTimer = setTimeout(scheduleUnits, delay);
+  }
+
   fastify.addHook("onReady", async () => {
     // Backfill is disabled on deployment to preserve supabase's limited disk space
     // TODO: make a permanent solution to limited disk space
@@ -48,6 +76,10 @@ export default fp(async function scannerPlugin(fastify: FastifyInstance) {
     }
     if (ENABLE_RECENT) {
       void scheduleRecent();
+    }
+    if (ENABLE_UNIT_SWEEPER) {
+      fastify.log.info(UNIT_SWEEP_OPTS, "[units] sweeper starting");
+      void scheduleUnits();
     }
   });
 
@@ -58,5 +90,6 @@ export default fp(async function scannerPlugin(fastify: FastifyInstance) {
     stopping = true;
     if (backfillTimer) clearTimeout(backfillTimer);
     if (recentTimer) clearTimeout(recentTimer);
+    if (unitTimer) clearTimeout(unitTimer);
   });
 });

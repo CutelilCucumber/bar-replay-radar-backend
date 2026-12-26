@@ -73,6 +73,15 @@ model Match {
   // --- bookkeeping ---
   processedAt DateTime @default(now()) // when *your* pipeline analyzed it, not gex's own timestamp
 
+  // --- Micro Radar (per-unit plays) ---
+  // unitPlaysAt: when UnitPlay rows were computed (null = not yet; backfill candidate).
+  // unitCommandsAt: when commands were fetched and APM/builder filled in (null = pending).
+  // The migration also adds two PARTIAL indexes the sweeper relies on (Prisma can't
+  // express those here) — see 20261226_add_unit_plays/migration.sql.
+  unitPlaysAt    DateTime?
+  unitCommandsAt DateTime?
+  unitPlays      UnitPlay[]
+
   @@index([gamemode])
   @@index([playerCount])
   @@index([averageOS])
@@ -100,4 +109,78 @@ model Match {
   @@index([upset])
   @@index([peanutGallery])
   @@index([pve])
+}
+
+// One notable individual unit from one match — the rows Micro Radar searches. Only the
+// top few units per definition per match are stored (see pipeline/unitPlays.ts).
+model UnitPlay {
+  // Surrogate key: a (matchId, unitId) primary key costs ~130 bytes/row of index for a
+  // 32-char text id; the plain matchId index below deduplicates down to almost nothing.
+  // Uniqueness per match is enforced by insertUnitPlays (delete + insert in one tx).
+  id        BigInt @id @default(autoincrement())
+  matchId   String
+  unitId    Int
+  // Spring can reuse a unitID after death; lifeIndex disambiguates (almost always 0).
+  lifeIndex Int    @default(0)
+  match     Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  defName     String
+  isCommander Boolean @default(false)
+  teamId      Int
+  playerName  String
+  allyTeam    String
+  color       String?
+
+  // "factory" | "constructor" | "spawn"
+  builtBy        String
+  builderUnitId  Int?
+  builderDefName String?
+
+  createdFrame    Int
+  completedFrame  Int
+  deathFrame      Int?
+  killedByDefName String?
+  killedByPlayer  String?
+  aliveSeconds    Int
+
+  damageDealt    Float
+  damageTaken    Float
+  damagePerCost  Float
+  experience     Float
+  rank           Int     @default(0)
+  kills          Int     @default(0)
+  killValue      Int     @default(0)
+  topKillDefName String?
+  metalCost      Int     @default(0)
+
+  mobile      Boolean @default(true)
+  distance    Int?
+  idleSeconds Int?
+  idlePct     Float?
+  // null until the commands sweep has run for this match
+  commands    Int?
+  apm         Float?
+
+  builtX Int?
+  builtZ Int?
+  deathX Int?
+  deathZ Int?
+
+  // denormalized from Match so filters/sorts never need a join
+  gamemode        Int
+  playerCount     Int
+  averageOS       Float
+  startTime       DateTime
+  durationMinutes Int
+  matchScore      Int
+  // false for modded / eco-boosted / extra-units (boss commanders etc.) / PvE games,
+  // whose buffed units would otherwise top every leaderboard. Filtered by default.
+  standardGame    Boolean @default(true)
+
+  // Kept deliberately lean (this table grows ~100 rows per ingested match): one index
+  // for the default sort, one for "recent". Other sorts scan the unit's rows by the
+  // defName prefix and sort in memory, which is fine at per-unit-type cardinalities.
+  @@index([matchId])
+  @@index([defName, damageDealt])
+  @@index([defName, startTime])
 }

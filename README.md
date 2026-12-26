@@ -39,6 +39,11 @@ import as its own first line, or `process.env` is empty when the app actually st
 | `PORT` | `3000` | HTTP port |
 | `HOST` | `0.0.0.0` | bind address |
 | `ENABLE_BACKFILL` | `true` (unset = on) | set to `"false"` to run with only the recent sweeper — see "Disk space" below |
+| `ENABLE_UNIT_SWEEPER` | `true` | Micro Radar worker: fetches per-unit commands (APM) for newly ingested matches — 1 gex call per match |
+| `ENABLE_UNIT_BACKFILL` | `false` | also compute unit plays for matches ingested before Micro Radar existed — 2 gex calls per match |
+| `UNIT_BACKFILL_MIN_SCORE` | `0` | only backfill matches with at least this spectate score (bounds disk use — see Micro Radar below) |
+| `UNIT_BACKFILL_ORDER` | `score` | `score` (best games first) or `recent` |
+| `UNIT_SWEEP_DELAY_MS` | `3000` | pause between unit-sweeper steps while it has work |
 
 ## Architecture
 
@@ -109,6 +114,20 @@ Paginated, filtered match list. Query params:
 
 Response: `{ matches: [...], total, limit, offset }`
 
+### `GET /matches/:id`
+
+One stored match, same record shape as `GET /matches`. DB only (404 if not stored).
+
+### Micro Radar: `GET /units`, `/units/:defName/summary`, `/units/:defName/plays`
+
+See "Micro Radar" below. `plays` accepts `sortBy` (`damageDealt`, `kills`, `killValue`,
+`experience`, `apm`, `idlePct`, `idleSeconds`, `aliveSeconds`, `damagePerCost`, `damageTaken`,
+`distance`, `matchScore`, `averageOS`, `startTime`), `sortDir`, `limit` (≤100), `offset`,
+`onePerMatch` (default true: best unit per game), `standardOnly` (default true), `gamemode`,
+`playerCountMin`/`Max`, `averageOSMin`, `matchScoreMin`, `minAliveSeconds`, `builtBy`
+(`factory`|`constructor`|`spawn`|`unknown`), `survived`, `hasCommands`, `player`,
+`startTimeAfter`/`Before`.
+
 ### `POST /matches/:id/analyze`
 
 On-demand single-match lookup. Checks the DB first; if absent, fetches directly from
@@ -120,6 +139,44 @@ gex (`GET /api/match/{id}`, not the search endpoint) and analyzes it.
 | gex has no record of this id | 404 |
 | gex hasn't processed it yet | 202 |
 | Insufficient data to analyze | 422 |
+
+## Micro Radar (per-unit plays)
+
+Finds individual units that had great games (for third-person recordings): pick a unit type,
+rank its units across all indexed matches by damage, kills, XP, per-unit APM, sleeping time, etc.
+
+- **Table** `UnitPlay`: one row per *notable* unit per match — per unit type, the leader in each
+  metric (≤4 per type), commanders always, immobile units only if they fought. ~20-50 rows for a
+  duel, ~100-200 for a 16-player game, ~450 bytes/row incl. indexes. Match fields used for
+  filtering are denormalized onto it so queries never join.
+- **Ingest**: `pipeline/unitPlays.ts` runs inside `assembleAndInsert` (webhook + fetch paths),
+  while the raw events are still in memory. Failures never block the match insert.
+- **Commands** aren't in the game-event payload or webhook; the unit sweeper
+  (`scanner/unitSweeper.ts`) fetches `/api/match/{id}?includeCommands=true` afterwards to fill
+  `commands`/`apm` and the builder of constructor-built units.
+- **Data semantics** (from gex's widget, `gex/gex.lua`): positions are sampled every 900 frames
+  and only emitted if the unit moved, so an alive unit with no sample = stood still for 30s
+  ("sleeping"). `fullGameTime` on commands includes the pregame:
+  frame = (fullGameTime − startOffset) × 30. Units that complete on the frame they're created are
+  script spawns.
+- **standardGame**: modded / ecoBoost / extraUnits / PvE games are flagged and hidden by
+  default — their boss commanders and buffed units otherwise top every leaderboard.
+- **Tests**: `npm run test:units`.
+
+### Rolling it out
+
+The migration is additive and idempotent, but **must be applied before the new code runs**
+(Prisma selects the new `Match` columns on every match insert):
+
+```bash
+# 1. migrate (psql directly — prod's schema has drifted from the migration history)
+docker exec -i <db-container> psql -U replay -d replay_radar < prisma/migrations/20261226_add_unit_plays/migration.sql
+# 2. deploy the backend, 3. deploy the frontend
+```
+
+Optional backfill of already-stored matches: `ENABLE_UNIT_BACKFILL=true UNIT_BACKFILL_MIN_SCORE=50`
+covers ~20k matches (~1 day at the default pace, well under 1 GB). Unbounded, all ~225k matches
+would be ~6 GB and ~10 days of gex calls.
 
 ## Disk space
 
