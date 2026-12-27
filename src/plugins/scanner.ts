@@ -23,6 +23,9 @@ const UNIT_SWEEP_OPTS = {
 // lookups and webhook fallbacks always have tokens available.
 const UNIT_SWEEP_BUSY_MS = Number(process.env.UNIT_SWEEP_DELAY_MS ?? 3000);
 const UNIT_SWEEP_IDLE_MS = 60 * 1000;
+// Separate (usually much longer) pause after a BACKFILL step, so the historical backfill
+// can be throttled well below gex's limit without delaying APM for newly ingested games.
+const UNIT_BACKFILL_DELAY_MS = Number(process.env.UNIT_BACKFILL_DELAY_MS ?? UNIT_SWEEP_BUSY_MS);
 
 // Must be registered AFTER plugins/gexClient.ts — this plugin reads fastify.gex,
 // which only exists once that decorator has run.
@@ -61,7 +64,8 @@ export default fp(async function scannerPlugin(fastify: FastifyInstance) {
     let delay = UNIT_SWEEP_IDLE_MS;
     try {
       const result = await runUnitSweepStep(fastify.gex, fastify.log, UNIT_SWEEP_OPTS);
-      if (result !== "idle") delay = UNIT_SWEEP_BUSY_MS;
+      if (result === "commands") delay = UNIT_SWEEP_BUSY_MS;
+      else if (result === "backfill") delay = UNIT_BACKFILL_DELAY_MS;
     } catch (err) {
       fastify.log.error({ err }, "[units] sweep step threw");
     }
@@ -78,7 +82,10 @@ export default fp(async function scannerPlugin(fastify: FastifyInstance) {
       void scheduleRecent();
     }
     if (ENABLE_UNIT_SWEEPER) {
-      fastify.log.info(UNIT_SWEEP_OPTS, "[units] sweeper starting");
+      fastify.log.info(
+        { ...UNIT_SWEEP_OPTS, busyDelayMs: UNIT_SWEEP_BUSY_MS, backfillDelayMs: UNIT_BACKFILL_DELAY_MS },
+        "[units] sweeper starting",
+      );
       void scheduleUnits();
     }
   });

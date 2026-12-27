@@ -43,7 +43,8 @@ import as its own first line, or `process.env` is empty when the app actually st
 | `ENABLE_UNIT_BACKFILL` | `false` | also compute unit plays for matches ingested before Micro Radar existed — 2 gex calls per match |
 | `UNIT_BACKFILL_MIN_SCORE` | `0` | only backfill matches with at least this spectate score (bounds disk use — see Micro Radar below) |
 | `UNIT_BACKFILL_ORDER` | `score` | `score` (best games first) or `recent` |
-| `UNIT_SWEEP_DELAY_MS` | `3000` | pause between unit-sweeper steps while it has work |
+| `UNIT_SWEEP_DELAY_MS` | `3000` | pause after a commands step (new matches) while the sweeper has work |
+| `UNIT_BACKFILL_DELAY_MS` | = `UNIT_SWEEP_DELAY_MS` | pause after each backfill step — throttles the backfill independently (prod: 15000 ≈ 5k matches/day) |
 
 ## Architecture
 
